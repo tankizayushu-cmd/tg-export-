@@ -1,0 +1,53 @@
+name: Publish verified Windows executable
+on:
+  push:
+    branches: ['publish/windows-*']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Identify the completed packaging run
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_id="${GITHUB_REF_NAME#publish/windows-}"
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          info="$(gh api "repos/$REPO/actions/runs/$run_id")"
+          jq -e --arg repo "$REPO" '.conclusion=="success" and .path==".github/workflows/windows.yml" and .head_repository.full_name==$repo and .event=="push"' <<< "$info" >/dev/null
+          commit="$(jq -r .head_sha <<< "$info")"
+          echo "run=$run_id" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=desktop-${commit:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Download the original build
+        uses: actions/download-artifact@v4
+        with:
+          name: TelegramExporter-Windows-x64
+          path: bundle
+          run-id: ${{ steps.source.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Verify the checksum and publish the executable
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+          RUN_ID: ${{ steps.source.outputs.run }}
+        run: |
+          set -euo pipefail
+          cd bundle/dist
+          sha256sum --strict -c TelegramExporter.exe.sha256
+          url="https://github.com/$REPO"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          Скачайте **TelegramExporter.exe** для Windows x64. Для запуска достаточно самого EXE. Контрольная сумма SHA-256 приложена рядом с ним.
+
+          [Руководство и повторная сборка]($url/blob/$COMMIT/GUIDE.ru.md) · [Результаты GitHub Actions]($url/actions/runs/$RUN_ID)
+
+          Проверки экспорта проводились на синтетических данных. Для проверки VW_ID4 требуется действующая сессия Telegram.
+          NOTES
+          gh release create "$TAG" TelegramExporter.exe TelegramExporter.exe.sha256 --repo "$REPO" --target "$COMMIT" --title "Telegram Exporter для Windows x64" --notes-file "$RUNNER_TEMP/notes.md"
