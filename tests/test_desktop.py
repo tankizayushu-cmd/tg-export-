@@ -181,3 +181,130 @@ def test_retries(tmp_path,monkeypatch):
         return True
     assert asyncio.run(engine.Control(lambda *a: None).call(fetch))
     assert len(calls) == 3
+
+
+def test_discussion_ids_resume_and_protection(tmp_path):
+    post = message(5)
+    post.replies = NS(comments=True, channel_id=22)
+    comment = message(5,"Комментарий",True)
+    comment.reply_to = NS(reply_to_msg_id=2)
+    chat = types.Channel(id=22,title="Ветка",photo=types.ChatPhotoEmpty(),date=DAY,megagroup=True)
+
+    class DiscussionClient(Client):
+        async def __call__(self, request):
+            assert request.msg_id == post.id
+            return NS(chats=[chat], messages=[NS(peer_id=types.PeerChannel(22),id=2,noforwards=False)])
+
+        async def iter_messages(self, entity, min_id, **kw):
+            if entity is chat:
+                assert kw["reply_to"] == 2
+                if comment.id > min_id:
+                    yield comment
+            else:
+                async for msg in super().iter_messages(entity,min_id,**kw):
+                    yield msg
+
+    client = DiscussionClient([post])
+    root,_ = run(tmp_path,client)
+    run(tmp_path,client)
+    assert client.downloads == [5]
+    db = sqlite3.connect(root / "data/state.sqlite")
+    try:
+        row = json.loads(db.execute("SELECT payload FROM comment").fetchone()[0])
+        assert row["peer"] == -1000000000022 and row["id"] == row["reply_post"] == post.id
+        assert Path(row["file"]).name.startswith("-1000000000022-")
+        assert (root / row["file"]).stat().st_size == 5
+        assert "#g-1000000000022m5" in "".join(p.read_text(encoding="utf-8") for p in (root/"messages").glob("*.js"))
+        assert db.execute("SELECT count(*) FROM message").fetchone()[0] == 1
+        chat.noforwards = True
+        run(tmp_path,client)
+        assert db.execute("SELECT reason FROM discussion").fetchone()[0] == engine.PROTECTED
+        assert engine.PROTECTED in (root/"export_report.html").read_text(encoding="utf-8")
+    finally:
+        db.close()
+
+
+def test_authentication_code_2fa_restart_logout(tmp_path,monkeypatch):
+    from tg_export.desktop import account
+    from telethon.errors import SessionPasswordNeededError
+    import base64
+    import os
+
+    vault = tmp_path / "account.dpapi"
+    monkeypatch.setattr(account, "vault_path", lambda: vault)
+    # The Windows build's EXE smoke test exercises the actual DPAPI implementation.
+    if os.name != "nt":
+        monkeypatch.setattr(account, "dpapi", lambda value,decrypt=False:
+                            base64.b64decode(value) if decrypt else base64.b64encode(value))
+    monkeypatch.setattr(account,"StringSession",lambda saved:saved)
+    requests = []
+    class Fake:
+        def __init__(self, saved, key, secret, **kw):
+            self.authorized = bool(saved)
+            self.session = NS(save=lambda:"test-only-session")
+        async def connect(self): pass
+        def is_connected(self): return True
+        async def is_user_authorized(self): return self.authorized
+        async def send_code_request(self, phone): return NS(phone_code_hash="transient")
+        async def sign_in(self,*args,**kw):
+            if "password" not in kw:
+                assert args[1] == "transient-code"
+                raise SessionPasswordNeededError(None)
+            assert kw["password"] == "transient-password"
+            self.authorized = True
+        async def log_out(self): return True
+    monkeypatch.setattr(account,"TelegramClient",Fake)
+    async def simulate():
+        answers = iter(["1234","ab"*16,"+10000000","transient-code","transient-password"])
+        async def prompt(title,label,secret):
+            requests.append(title)
+            return next(answers)
+        await account.Account().connect(prompt)
+        assert b"test-only-session" not in vault.read_bytes()
+        value = account.dpapi(vault.read_bytes(), decrypt=True)
+        assert b"transient" not in value and b"+10000000" not in value
+        restarted = account.Account()
+        assert (await restarted.connect(prompt)).authorized
+        await restarted.logout(prompt)
+    asyncio.run(simulate())
+    assert len(requests) == 5 and not vault.exists()
+
+
+def test_interrupted_attachment_never_commits_partial(tmp_path):
+    ctrl = engine.Control(lambda *a: None)
+    class Interrupted(Client):
+        async def download_media(self, msg, file, progress_callback, **kw):
+            file.write(b"incomplete")
+            ctrl.stopped.set()
+            await progress_callback(2,5)
+    root,status = run(tmp_path,Interrupted([message(1,attachment=True)]),ctrl)
+    assert status.startswith("Остановлено") and not rows(root)
+    assert not list((root/"documents").iterdir())
+    run(tmp_path, Client([message(1,attachment=True)]))
+    assert rows(root)[0]["size"] == 5
+
+
+def test_pause_continue_stop():
+    async def simulate():
+        ctrl = engine.Control(lambda *a: None)
+        ctrl.paused.set()
+        task = asyncio.create_task(ctrl.checkpoint())
+        await asyncio.sleep(.01)
+        assert not task.done()
+        ctrl.paused.clear()
+        await asyncio.wait_for(task,timeout=2)
+        ctrl.stopped.set()
+        with pytest.raises(engine.Stopped):
+            await ctrl.checkpoint()
+    asyncio.run(simulate())
+
+
+def test_disk_full_preserves_checkpoint(tmp_path,monkeypatch):
+    from tg_export.desktop import storage
+    client = Client([message(3)])
+    root,_ = run(tmp_path,client)
+    original = (root/"index.html").read_bytes()
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda path: NS(free=0))
+    with pytest.raises(ArchiveError):
+        run(tmp_path,client)
+    assert rows(root)[0]["id"] == 3 and original == (root/"index.html").read_bytes()

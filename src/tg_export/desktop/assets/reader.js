@@ -52,19 +52,26 @@ function formatted(html) {
   template.content.childNodes.forEach(child => copy(fragment, child));
   return fragment;
 }
+function address(id, peer) {
+  return (peer ? "g"+peer+"m" : "m")+id;
+}
 function bubble(r) {
   const el = node("article", null, "bubble");
-  el.id = "msg" + r.id;
+  el.id = r.peer ? address(r.id,r.peer) : "msg"+r.id;
   const top = node("div", null, "topline");
   top.append(node("strong", r.author || kinds[r.kind], "author"),
-    link("#" + r.id + " · " + r.date.slice(11,19) + " UTC", "#m" + r.id, "meta"));
+    link("#" + r.id + " · " + r.date.slice(11,19) + " UTC", "#" + address(r.id,r.peer), "meta"));
   el.append(top);
+  if (r.signature) el.append(node("span",r.signature,"meta"));
+  if (r.post) el.append(link("К публикации #"+r.post, "#m"+r.post,"meta"));
+  if (r.comments_link) el.append(link("Открыть обсуждение",r.comments_link,"reply"));
+  if (r.comments_reason) el.append(node("p","Обсуждение · "+r.comments_reason,"muted"));
   if (r.reply) {
     const label = "Ответ на #" + r.reply;
-    el.append(r.external_reply ? node("span", label + " в другом чате", "reply") : link(label,"#m"+r.reply,"reply"));
+    el.append(r.external_reply ? node("span", label + " в другом чате", "reply") : link(label,r.reply_post ? "#m"+r.reply_post : "#"+address(r.reply,r.peer),"reply"));
   }
   if (r.topic || r.thread) el.append(link((r.topic ? "Тема " : "Ветка ") +
-    (r.topic_title || "#" + (r.topic || r.thread)), "#m" + (r.topic || r.thread), "meta"));
+    (r.topic_title || "#" + (r.topic || r.thread)), "#" + address(r.topic || r.thread,r.peer), "meta"));
   if (r.html) {
     const body = node("div", null, "body");
     body.append(formatted(r.html)); el.append(body);
@@ -95,17 +102,22 @@ let page = 0, renderId = 0;
 async function navigate() {
   const ticket = ++renderId;
   const match = /^#(m|p)(\d+)$/.exec(location.hash);
+  const comment = /^#g(-\d+)m(\d+)$/.exec(location.hash);
+  const peer = comment ? comment[1] : "";
   let target = null;
   let next = 0;
   if (match && match[1] === "p") next = Number(match[2]) - 1;
-  if (match && match[1] === "m") {
-    target = Number(match[2]);
-    let low = 0, high = meta.pages.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (meta.pages[mid][1] < target) low = mid + 1; else high = mid;
+  if (comment || (match && match[1] === "m")) {
+    target = Number((comment || match)[2]);
+    next = -1;
+    for (const [low,high,index] of meta.ranges[peer] || []) {
+      if (target < low || target > high) continue;
+      const candidates = await load(meta.pages[index][2]);
+      if (candidates.some(r => String(r.peer || "") === peer && r.id === target)) {
+        next = index; break;
+      }
     }
-    next = low;
+    if (ticket !== renderId) return;
   }
   $("notice").textContent = "";
   if (!meta.pages.length) {$("notice").textContent = "В выбранном периоде сообщений нет."; return;}
@@ -125,7 +137,7 @@ async function navigate() {
   }
   $("messages").replaceChildren(fragment);
   if (target !== null) {
-    const el = $("msg" + target);
+    const el = $(peer ? address(target,peer) : "msg"+target);
     if (el) {el.classList.add("selected"); el.scrollIntoView({block:"center"});}
     else $("notice").textContent = "Сообщение #" + target + " отсутствует в архиве.";
   } else window.scrollTo(0,0);
@@ -152,8 +164,8 @@ async function more() {
       $("info").textContent = "Найдено: " + $("results").childElementCount;
       return;
     }
-    const [id,date,author,,text] = result.value;
-    const a = link(author || "#" + id, "#m" + id, "result");
+    const [id,date,author,,text,peer] = result.value;
+    const a = link(author || "#" + id, "#" + address(id,peer), "result");
     a.append(node("small",date+" · #"+id),node("span",text.slice(0,110)));
     $("results").append(a);
   }

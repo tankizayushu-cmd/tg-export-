@@ -73,7 +73,8 @@ class Store:
                 f.write(signature)
         if marker.read_text(encoding="utf-8") != signature:
             raise ArchiveError("Параметры архива не совпадают.")
-        for folder in ("assets", "data", "messages", "photos", "videos", "voice", "documents", "stickers"):
+        folders = ("assets", "data", "messages", "photos", "videos", "voice", "documents", "stickers")
+        for folder in folders:
             checked(self.root, folder).mkdir(exist_ok=True)
         reserve(self.root)
         for name in ("lock", "state"):
@@ -86,11 +87,21 @@ class Store:
             self.lock.close()
             raise ArchiveError("Этот архив уже открыт для записи.") from exc
         try:
+            # The exclusive lock also covers recovery of an interrupted download/publication.
+            for folder in ("", *folders):
+                for part in (self.root / folder).glob(".tg-*.part"):
+                    checked(self.root, part.relative_to(self.root).as_posix()).unlink()
             self.db = sqlite3.connect(self.root / "data/state.sqlite")
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS message(
                     id INTEGER PRIMARY KEY, payload TEXT NOT NULL, file TEXT, size INTEGER NOT NULL,
                     reason TEXT NOT NULL, retry INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS discussion(post INTEGER PRIMARY KEY, channel INTEGER NOT NULL,
+                    cursor INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS comment(peer INTEGER NOT NULL, id INTEGER NOT NULL,
+                    post INTEGER NOT NULL, payload TEXT NOT NULL, file TEXT, size INTEGER NOT NULL,
+                    reason TEXT NOT NULL, retry INTEGER NOT NULL, PRIMARY KEY(peer,id));
+                CREATE INDEX IF NOT EXISTS comment_post ON comment(post,id);
                 CREATE TABLE IF NOT EXISTS state(cursor INTEGER NOT NULL);
                 INSERT INTO state SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM state);
                 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, detail TEXT NOT NULL);
@@ -108,23 +119,34 @@ class Store:
         return self.db.execute("SELECT cursor FROM state").fetchone()[0]
 
     def save(self, row, retry=False):
+        values = (row["id"], encode(row), row.get("file"), row.get("size", 0), row.get("reason", ""), retry)
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO message VALUES(?,?,?,?,?,?)",
-                            (row["id"], encode(row), row.get("file"), row.get("size", 0),
-                             row.get("reason", ""), retry))
-            self.db.execute("UPDATE state SET cursor=max(cursor,?)", (row["id"],))
+            if "peer" in row:
+                self.db.execute("INSERT OR REPLACE INTO comment(peer,post,id,payload,file,size,reason,retry) "
+                                "VALUES(?,?,?,?,?,?,?,?)", (row["peer"], row["post"], *values))
+                self.db.execute("UPDATE discussion SET cursor=max(cursor,?) WHERE post=?", (row["id"], row["post"]))
+            else:
+                self.db.execute("INSERT OR REPLACE INTO message VALUES(?,?,?,?,?,?)", values)
+                self.db.execute("UPDATE state SET cursor=max(cursor,?)", (row["id"],))
+                if row.get("comments_channel"):
+                    self.db.execute("INSERT OR IGNORE INTO discussion(post,channel) VALUES(?,?)",
+                                    (row["id"], row["comments_channel"]))
 
     def event(self, detail):
         with self.db:
             self.db.execute("INSERT INTO event(detail) VALUES(?)", (detail,))
 
     def stats(self):
-        return self.db.execute("""SELECT count(*), count(file), coalesce(sum(reason!=''),0),
-                                  coalesce(sum(size),0) FROM message""").fetchone()
+        values = self.db.execute("""SELECT count(*), count(file), coalesce(sum(reason!=''),0),
+                       coalesce(sum(size),0) FROM (SELECT file,size,reason FROM message
+                       UNION ALL SELECT file,size,reason FROM comment)""").fetchone()
+        threads = self.db.execute("SELECT count(*) FROM discussion WHERE reason!=''").fetchone()[0]
+        return values[0], values[1], values[2]+threads, values[3]
 
     def verify_files(self):
-        for mid, raw, filename, size in self.db.execute(
-                "SELECT id,payload,file,size FROM message WHERE file IS NOT NULL"):
+        for raw, filename, size in self.db.execute("""
+                SELECT payload,file,size FROM message WHERE file IS NOT NULL
+                UNION ALL SELECT payload,file,size FROM comment WHERE file IS NOT NULL"""):
             path = checked(self.root, filename)
             if path.is_file() and size > 0 and path.stat().st_size == size:
                 continue

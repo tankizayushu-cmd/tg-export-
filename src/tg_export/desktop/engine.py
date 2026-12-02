@@ -7,9 +7,10 @@ import os
 import re
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
-from telethon import errors, types, utils
+from telethon import errors, functions, types, utils
 
 from tg_export.config import ensure_utc
 from tg_export.fetcher import entity_name, _get_service_text, _parse_channel_ref
@@ -25,6 +26,14 @@ FOLDERS = {"photo": "photos", "video": "videos", "round": "videos", "gif": "vide
 EXTENSIONS = set("jpg jpeg png webp mp4 mov mkv webm ogg oga opus mp3 m4a wav gif pdf tgs txt csv zip 7z docx xlsx pptx".split())
 PROTECTED = "Защита содержимого Telegram"
 NETWORK = (ConnectionError, asyncio.TimeoutError, errors.ServerError)
+
+
+class AttachmentUnavailable(ArchiveError):
+    pass
+
+
+class DiscussionUnavailable(ArchiveError):
+    pass
 
 
 class Stopped(Exception):
@@ -122,17 +131,26 @@ def classify(msg):
     return "other"
 
 
-async def attachment(client, msg, kind, store, control, progress):
+async def attachment(client, msg, kind, store, control, progress, peer=None):
     info = msg.file
     obj = msg.photo if kind == "photo" else msg.document
     if not obj or not info:
-        raise ArchiveError("Telegram не предоставил файл")
+        raise AttachmentUnavailable("Telegram не предоставил файл")
     size = info.size
+    kwargs = {}
+    if kind == "photo":
+        sizes = [item for item in obj.sizes if isinstance(item, (
+            types.PhotoSize, types.PhotoSizeProgressive, types.PhotoCachedSize))]
+        if not sizes:
+            raise AttachmentUnavailable("Telegram предоставил только миниатюру")
+        thumb = client._get_thumb(sizes, None)
+        kwargs["thumb"] = thumb.type
     ext = "jpg" if kind == "photo" else (info.ext or "").lstrip(".").lower()
     if ext not in EXTENSIONS:
         ext = "bin"
     folder = FOLDERS.get(kind, "documents")
-    relative = f"{folder}/{int(msg.id)}-{int(obj.id)}.{ext}"
+    prefix = f"{int(peer)}-" if peer is not None else ""
+    relative = f"{folder}/{prefix}{int(msg.id)}-{int(obj.id)}.{ext}"
     dest = checked(store.root, relative)
     if size and dest.is_file() and dest.stat().st_size == size:
         return relative, size
@@ -150,24 +168,19 @@ async def attachment(client, msg, kind, store, control, progress):
     with temporary(dest) as tmp:
         with tmp.open("wb") as stream:
             # An open stream prevents Telethon from deriving a destination from a remote filename.
-            kwargs = {}
-            if kind == "photo" and obj.sizes:
-                thumb = client._get_thumb(obj.sizes, None)
-                if thumb:
-                    kwargs["thumb"] = thumb
             result = await client.download_media(msg, file=stream, progress_callback=tick, **kwargs)
             stream.flush()
             os.fsync(stream.fileno())
         actual = tmp.stat().st_size
         if result is None or actual <= 0 or (size and size != actual):
-            raise ArchiveError("Telegram вернул пустой или неполный файл")
+            raise AttachmentUnavailable("Telegram вернул пустой или неполный файл")
         os.replace(tmp, dest)
     return relative, actual
 
 
-async def capture(client, entity, msg, selected, store, control, progress):
+async def capture(client, entity, msg, selected, store, control, progress, peer=None):
     row = {"id": msg.id, "date": ensure_utc(msg.date).isoformat(), "kind": "text"}
-    if getattr(entity, "noforwards", False) or getattr(msg, "noforwards", False):
+    if any(getattr(obj, "noforwards", False) for obj in (entity, msg, getattr(msg, "chat", None))):
         row.update(kind="protected", reason=PROTECTED)
         return row, False
     if getattr(msg.media, "ttl_seconds", None) or getattr(msg, "ttl_period", None):
@@ -181,15 +194,17 @@ async def capture(client, entity, msg, selected, store, control, progress):
     row["author"] = (entity_name(sender) if sender else msg.post_author or
                      (entity.title if getattr(msg, "post", False) else "Неизвестный автор"))
     row["sender"] = msg.sender_id
+    if msg.post_author and msg.post_author != row["author"]:
+        row["signature"] = msg.post_author
     if "text" in selected:
         row["text"] = msg.raw_text or _get_service_text(msg) or ""
         row["html"] = format_message_text(row["text"], msg.entities)
     reply = msg.reply_to
     if reply:
         row["reply"] = getattr(reply, "reply_to_msg_id", None)
-        peer = getattr(reply, "reply_to_peer_id", None)
-        if peer and utils.get_peer_id(peer) != utils.get_peer_id(entity):
-            row["external_reply"] = utils.get_peer_id(peer)
+        reply_peer = getattr(reply, "reply_to_peer_id", None)
+        if reply_peer and utils.get_peer_id(reply_peer) != utils.get_peer_id(entity):
+            row["external_reply"] = utils.get_peer_id(reply_peer)
         if getattr(reply, "forum_topic", False):
             row["topic"] = getattr(reply, "reply_to_top_id", None) or row["reply"]
         elif getattr(reply, "reply_to_top_id", None):
@@ -198,6 +213,9 @@ async def capture(client, entity, msg, selected, store, control, progress):
         row["topic"] = msg.id
         if "text" in selected:
             row["topic_title"] = msg.action.title
+    replies = getattr(msg, "replies", None)
+    if peer is None and getattr(replies, "comments", False) and getattr(replies, "channel_id", None):
+        row["comments_channel"] = replies.channel_id
     if msg.grouped_id:
         row["album"] = str(msg.grouped_id)
     row["reactions"] = [[getattr(r.reaction, "emoticon", None) or
@@ -213,10 +231,8 @@ async def capture(client, entity, msg, selected, store, control, progress):
     row["name"] = getattr(msg.file, "name", None) or LABELS[kind]
     try:
         row["file"], row["size"] = await control.call(
-            lambda: attachment(client, msg, kind, store, control, progress), store.event)
-    except (errors.RPCError, *NETWORK, ArchiveError) as exc:
-        if isinstance(exc, ArchiveError) and str(exc).startswith(("Недостаточно", "Папка", "Недопустимый")):
-            raise
+            lambda: attachment(client, msg, kind, store, control, progress, peer), store.event)
+    except (errors.RPCError, *NETWORK, AttachmentUnavailable) as exc:
         row["reason"] = describe(exc)
         control.emit("log", f"Вложение #{msg.id}: {row['reason']}")
         return row, True
@@ -250,63 +266,103 @@ async def export(client, entity, base, start, end, selected, control):
             eta = max(0, (total - stats[0]) / rate) if total and rate > 0 else None
             control.emit("progress", (*stats, control.received / elapsed, total, eta))
 
-        async def record(msg):
-            row, retry = await capture(client, entity, msg, selected, store, control, progress)
+        async def record(msg, chat, post=None, root_id=None):
+            peer = utils.get_peer_id(chat) if post is not None else None
+            row, retry = await capture(client, chat, msg, selected, store, control, progress, peer)
+            if peer is not None:
+                row.update(peer=peer, post=post)
+                if row.get("reply") == root_id:
+                    row["reply_post"] = post
             store.save(row, retry)
             if row.get("reason"):
                 stats[2] += 1
             if row.get("file"):
                 stats[1] += 1
                 stats[3] += row["size"]
-            progress()
+
+        async def repair(chat, post=None, root_id=None):
+            retry_after = 0
+            table = "message" if post is None else "comment"
+            where = "retry=1" if post is None else "post=? AND retry=1"
+            args = () if post is None else (post,)
+            while True:
+                batch = store.db.execute(f"SELECT id FROM {table} WHERE {where} AND id>? ORDER BY id LIMIT 100",
+                                         (*args, retry_after)).fetchall()
+                if not batch:
+                    break
+                ids = [r[0] for r in batch]
+                retry_after = ids[-1]
+                found = await control.call(lambda: client.get_messages(chat, ids=ids), store.event)
+                for mid, msg in zip(ids, found):
+                    await control.checkpoint()
+                    if msg:
+                        await record(msg, chat, post, root_id)
+                    else:
+                        with store.db:
+                            store.db.execute(f"UPDATE {table} SET retry=0 WHERE {where} AND id=?", (*args, mid))
+                stats[:] = store.stats()
+                progress()
+
+        async def history(chat, post=None, root_id=None):
+            cursor = store.cursor if post is None else store.db.execute(
+                "SELECT cursor FROM discussion WHERE post=?", (post,)).fetchone()[0]
+            options = {"reply_to": root_id} if post is not None else {}
+            async for msg in client.iter_messages(chat, reverse=True, min_id=cursor,
+                                  offset_date=start-timedelta(seconds=1) if start and not cursor else None, wait_time=1, **options):
+                await control.checkpoint()
+                date = ensure_utc(msg.date)
+                if start and date < start:
+                    continue
+                if end and date >= end:
+                    break
+                if msg.id <= cursor or msg.id == root_id:
+                    continue
+                await record(msg, chat, post, root_id)
+                cursor = msg.id
+                stats[0] += 1
+                progress()
+
+        async def read_thread(post, channel):
+            # Telegram supplies the discussion copy and its chat, including the current protection flag.
+            result = await control.call(lambda: client(functions.messages.GetDiscussionMessageRequest(
+                peer=entity, msg_id=post)), store.event)
+            chat = next((c for c in result.chats if isinstance(c, types.Channel) and c.id == channel), None)
+            root = next((m for m in reversed(result.messages) if getattr(m.peer_id, "channel_id", None)==channel), None)
+            if chat is None or root is None:
+                raise DiscussionUnavailable("Telegram не предоставил доступ к связанной ветке")
+            if chat.noforwards or root.noforwards or getattr(root, "ttl_period", None):
+                raise DiscussionUnavailable(PROTECTED)
+            await repair(chat, post, root.id)
+            await control.call(lambda: history(chat, post, root.id), store.event)
 
         try:
             if not start and not end:
                 head = await control.call(lambda: client.get_messages(entity, limit=0), store.event)
                 total = head.total
+            if store.db.execute("SELECT 1 FROM discussion LIMIT 1").fetchone():
+                total = None
             progress(True)
-            # Retry missing attachments once per run, including failed repairs.
-            retry_after = 0
-            while True:
-                batch = store.db.execute("SELECT id FROM message WHERE retry=1 AND id>? ORDER BY id LIMIT 100",
-                                         (retry_after,)).fetchall()
-                if not batch:
-                    break
-                ids = [r[0] for r in batch]
-                retry_after = ids[-1]
-                found = await control.call(lambda: client.get_messages(entity, ids=ids), store.event)
-                for mid, msg in zip(ids, found):
-                    await control.checkpoint()
-                    if msg:
-                        await record(msg)
-                    else:
-                        with store.db:
-                            store.db.execute("UPDATE message SET retry=0 WHERE id=?", (mid,))
-                stats[:] = store.stats()
-
-            async def history():
-                cursor = store.cursor
-                async for msg in client.iter_messages(entity, reverse=True, min_id=cursor,
-                                                      offset_date=start if not cursor else None, wait_time=1):
-                    await control.checkpoint()
-                    date = ensure_utc(msg.date)
-                    if start and date < start:
-                        continue
-                    if end and date >= end:
-                        break
-                    if msg.id <= cursor:
-                        continue
-                    await record(msg)
-                    cursor = msg.id
-                    stats[0] += 1
-
-            await control.call(history, store.event)
+            await repair(entity)
+            await control.call(lambda: history(entity), store.event)
+            for post, channel in store.db.execute("SELECT post,channel FROM discussion ORDER BY post"):
+                total = None
+                await control.checkpoint()
+                control.emit("status", f"Обсуждение публикации #{post}")
+                reason = ""
+                try:
+                    await read_thread(post, channel)
+                except (errors.RPCError, DiscussionUnavailable) as exc:
+                    reason = describe(exc)
+                    control.emit("log", f"Ветка #{post}: {reason}")
+                with store.db:
+                    store.db.execute("UPDATE discussion SET reason=? WHERE post=?", (reason, post))
         except Stopped:
             status = "Остановлено пользователем"
         except Exception as exc:
             status = describe(exc)
             store.event(status)
             control.emit("log", status)
+        stats[:] = store.stats()
         progress(True)
         control.emit("status", "Сохранение HTML-архива…")
         publish(store, entity.title, status)

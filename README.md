@@ -287,7 +287,7 @@ export TG_EXPORT_PHONE="+1234567890"     # Phone number
 
 Use the API credentials issued for your application by Telegram.
 
-If you prefer to use your own:
+To register your application:
 
 1. Go to https://my.telegram.org and log in
 2. Click "API development tools"
