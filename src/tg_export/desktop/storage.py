@@ -128,7 +128,7 @@ class Store:
             else:
                 self.db.execute("INSERT OR REPLACE INTO message VALUES(?,?,?,?,?,?)", values)
                 self.db.execute("UPDATE state SET cursor=max(cursor,?)", (row["id"],))
-                if row.get("comments_channel"):
+                if "comments_channel" in row:
                     self.db.execute("INSERT OR IGNORE INTO discussion(post,channel) VALUES(?,?)",
                                     (row["id"], row["comments_channel"]))
 

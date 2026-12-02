@@ -97,7 +97,7 @@ async def resolve(client, ref):
     target = _parse_channel_ref(ref.strip())
     internal = re.fullmatch(r"https?://t[.]me/c/(\d+)(?:/\d+)*/*", ref.strip())
     if internal:
-        target = int("-100" + internal[1])
+        target = utils.get_peer_id(types.PeerChannel(int(internal[1])))
     try:
         entity = await client.get_entity(target)
     except ValueError:
@@ -214,8 +214,8 @@ async def capture(client, entity, msg, selected, store, control, progress, peer=
         if "text" in selected:
             row["topic_title"] = msg.action.title
     replies = getattr(msg, "replies", None)
-    if peer is None and getattr(replies, "comments", False) and getattr(replies, "channel_id", None):
-        row["comments_channel"] = replies.channel_id
+    if peer is None and getattr(replies, "comments", False):
+        row["comments_channel"] = getattr(replies, "channel_id", None) or 0
     if msg.grouped_id:
         row["album"] = str(msg.grouped_id)
     row["reactions"] = [[getattr(r.reaction, "emoticon", None) or
@@ -326,6 +326,13 @@ async def export(client, entity, base, start, end, selected, control):
             # Telegram supplies the discussion copy and its chat, including the current protection flag.
             result = await control.call(lambda: client(functions.messages.GetDiscussionMessageRequest(
                 peer=entity, msg_id=post)), store.event)
+            if not channel and result.messages:
+                channel = getattr(result.messages[-1].peer_id, "channel_id", None)
+                if channel and channel != entity.id:
+                    with store.db:
+                        store.db.execute("UPDATE discussion SET channel=? WHERE post=?", (channel, post))
+                else:
+                    raise DiscussionUnavailable("Telegram не указал связанную группу")
             chat = next((c for c in result.chats if isinstance(c, types.Channel) and c.id == channel), None)
             root = next((m for m in reversed(result.messages) if getattr(m.peer_id, "channel_id", None)==channel), None)
             if chat is None or root is None:

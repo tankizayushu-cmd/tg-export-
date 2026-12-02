@@ -183,9 +183,10 @@ def test_retries(tmp_path,monkeypatch):
     assert len(calls) == 3
 
 
-def test_discussion_ids_resume_and_protection(tmp_path):
+@pytest.mark.parametrize("linked_id", [22, None])
+def test_discussion_ids_resume_and_protection(tmp_path, linked_id):
     post = message(5)
-    post.replies = NS(comments=True, channel_id=22)
+    post.replies = NS(comments=True, channel_id=linked_id)
     comment = message(5,"Комментарий",True)
     comment.reply_to = NS(reply_to_msg_id=2)
     chat = types.Channel(id=22,title="Ветка",photo=types.ChatPhotoEmpty(),date=DAY,megagroup=True)
@@ -308,3 +309,12 @@ def test_disk_full_preserves_checkpoint(tmp_path,monkeypatch):
     with pytest.raises(ArchiveError):
         run(tmp_path,client)
     assert rows(root)[0]["id"] == 3 and original == (root/"index.html").read_bytes()
+
+
+def test_private_message_link_uses_marked_peer_id():
+    chat = group()
+    class Resolver:
+        async def get_entity(self, target):
+            assert target == -1000000000022
+            return chat
+    assert asyncio.run(engine.resolve(Resolver(), "https://t.me/c/22/81")) is chat
