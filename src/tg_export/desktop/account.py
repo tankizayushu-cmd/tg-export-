@@ -49,10 +49,12 @@ class Account:
             key, secret, session = json.loads(dpapi(vault.read_bytes(), decrypt=True))
         else:
             key = await prompt("API ID", "Введите API ID приложения с my.telegram.org", False)
-            secret = await prompt("API Hash", "Введите API Hash приложения", True)
-            if not key.isdecimal() or not (0 < int(key) < 2**31) or len(secret) != 32 or any(
-                    ch not in "0123456789abcdefABCDEF" for ch in secret):
-                raise ArchiveError("Проверьте API ID и API Hash.")
+            key = key.strip()
+            if not key.isascii() or not key.isdecimal() or len(key) > 10 or not (0 < int(key) < 2**31):
+                raise ArchiveError("Формат поля API ID: требуется положительное целое число.")
+            secret = (await prompt("API Hash", "Введите API Hash приложения", True)).strip()
+            if len(secret) != 32 or any(ch not in "0123456789abcdefABCDEF" for ch in secret):
+                raise ArchiveError("Формат поля API Hash: требуется 32 шестнадцатеричных символа.")
             session = ""
         client = TelegramClient(StringSession(session), int(key), secret, flood_sleep_threshold=0,
                                 device_model="Telegram Exporter", receive_updates=False)

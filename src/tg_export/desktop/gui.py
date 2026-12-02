@@ -226,6 +226,9 @@ class Window(ctk.CTk):
     def start(self, action):
         if self.active:
             return
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
         ref = self.ref.get().strip()
         selected = [key for key, flag in self.types.items() if flag.get()]
         base = Path(self.folder.get()).expanduser()

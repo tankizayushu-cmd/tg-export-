@@ -94,6 +94,7 @@ function bubble(r) {
     const download = link("Скачать", path); download.download = "";
     files.append(open, " · ", download); el.append(files);
   }
+  if (r.original_kind) el.append(node("span","Сохранены метаданные · "+(kinds[r.original_kind] || "Иное"),"meta"));
   if (r.reason) el.append(node("p", "Пропущено · " + r.reason, "muted"));
   if (r.reactions?.length) el.append(node("div",r.reactions.map(([emoji,n]) => emoji+" "+n).join("   "), "meta"));
   return el;
@@ -149,7 +150,7 @@ async function* search(query, author, from, to, kind, ticket) {
   for (const part of meta.pages) {
     if (ticket !== searchId) return;
     for (const r of await load(part[3])) {
-      if ((!kind || r[3] === kind) && (!from || r[1] >= from) && (!to || r[1] <= to)
+      if ((!kind || r[3] === kind || r[6] === kind) && (!from || r[1] >= from) && (!to || r[1] <= to)
           && r[2].toLocaleLowerCase("ru").includes(author) && r[4].toLocaleLowerCase("ru").includes(query)) yield r;
     }
   }

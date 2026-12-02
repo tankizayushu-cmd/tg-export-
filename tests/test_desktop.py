@@ -81,8 +81,11 @@ def rows(root):
 def test_protection(tmp_path, protected_group):
     client = Client([message(1,"private-sentinel",True,not protected_group)])
     root, status = run(tmp_path,client,protected=protected_group)
-    assert status == "Завершено" and not client.downloads
-    assert rows(root)[0]["reason"] == engine.PROTECTED
+    assert "Записей с защитой noforwards: 1" in status and not client.downloads
+    row, = rows(root)
+    flag = "chat.noforwards" if protected_group else "message.noforwards"
+    assert row["reason"] == engine.protection_reason([flag]) and row["original_kind"] == "pdf"
+    assert row["author"] == "Тестовый автор" and not {"file","text","name","html"} & row.keys()
     assert all(b"private-sentinel" not in p.read_bytes() for p in root.rglob("*") if p.is_file())
 
 
@@ -219,7 +222,7 @@ def test_discussion_ids_resume_and_protection(tmp_path, linked_id):
         assert db.execute("SELECT count(*) FROM message").fetchone()[0] == 1
         chat.noforwards = True
         run(tmp_path,client)
-        assert db.execute("SELECT reason FROM discussion").fetchone()[0] == engine.PROTECTED
+        assert db.execute("SELECT reason FROM discussion").fetchone()[0] == engine.protection_reason(["chat.noforwards"])
         assert engine.PROTECTED in (root/"export_report.html").read_text(encoding="utf-8")
     finally:
         db.close()
@@ -256,7 +259,7 @@ def test_authentication_code_2fa_restart_logout(tmp_path,monkeypatch):
         async def log_out(self): return True
     monkeypatch.setattr(account,"TelegramClient",Fake)
     async def simulate():
-        answers = iter(["1234","ab"*16,"+10000000","transient-code","transient-password"])
+        answers = iter([" 1234\n"," "+("ab"*16)+"\n","+10000000","transient-code","transient-password"])
         async def prompt(title,label,secret):
             requests.append(title)
             return next(answers)
@@ -318,3 +321,55 @@ def test_private_message_link_uses_marked_peer_id():
             assert target == -1000000000022
             return chat
     assert asyncio.run(engine.resolve(Resolver(), "https://t.me/c/22/81")) is chat
+
+
+def test_mixed_content_and_actual_rpc_diagnostic(tmp_path):
+    from telethon import functions
+    class Denied(Client):
+        async def download_media(self, msg, **kw):
+            if msg.id == 3:
+                raise engine.errors.FileReferenceExpiredError(functions.upload.GetFileRequest(None,0,4096))
+            return await super().download_media(msg, **kw)
+
+    protected = message(2, "hidden-text", True)
+    protected.chat = NS(noforwards=True)
+    protected.file.name = "hidden-filename"
+    protected.reply_to = NS(reply_to_msg_id=1)
+    protected.reactions = NS(results=[NS(reaction=NS(emoticon="👍"),count=7)])
+    client = Denied([message(1,attachment=True), protected, message(3,"Открытая подпись",True),message(4)])
+    root, _ = run(tmp_path,client)
+    kept, meta, failed, text = rows(root)
+    assert kept["file"] and client.downloads == [1] and "reason" not in text
+    assert meta["reply"] == 1 and meta["reactions"] == [["👍",7]]
+    assert "message.chat.noforwards" in meta["reason"]
+    assert failed["text"] == "Открытая подпись" and "file" not in failed
+    report = (root/"export_report.html").read_text("utf-8")
+    for value in ("FileReferenceExpiredError","FILE_REFERENCE_EXPIRED","GetFileRequest","RPC 400"):
+        assert value in report and value in failed["reason"]
+    assert all(b"hidden-" not in p.read_bytes() for p in root.rglob("*") if p.is_file())
+
+
+def test_legacy_protection_metadata_repair(tmp_path):
+    client = Client([message(2,attachment=True),message(3)])
+    root,_ = run(tmp_path, client, protected=True)
+    with sqlite3.connect(root/"data/state.sqlite") as db:
+        for m in client.rows:
+            raw = json.dumps(dict(id=m.id,date=m.date.isoformat(),kind="protected",reason=engine.PROTECTED))
+            db.execute("UPDATE message SET payload=?,reason=?,retry=0 WHERE id=?", (raw,engine.PROTECTED,m.id))
+        db.execute("PRAGMA user_version=0")
+    client.rows.pop()
+    run(tmp_path, client, protected=True)
+    row, gone = rows(root)
+    assert row["author"] and row["original_kind"]=="pdf" and not client.downloads
+    assert "пустой ответ" in gone["reason"]
+    with sqlite3.connect(root/"data/state.sqlite") as db:
+        assert db.execute("SELECT sum(retry) FROM message").fetchone()[0] == 0
+        assert db.execute("SELECT cursor FROM state").fetchone()[0] == 3
+
+
+def test_rpc_diagnostic_does_not_dump_requests_or_freeform_text():
+    from telethon import functions
+    request = functions.auth.SendCodeRequest("+secret-phone",12,"secret-hash",None)
+    detail = engine.describe(engine.errors.BadRequestError(request,"sensitive input secret-hash",400))
+    assert "BadRequestError" in detail and "SendCodeRequest" in detail and "secret" not in detail
+    assert "API ID" not in engine.describe(engine.errors.ChannelPrivateError(request))

@@ -42,6 +42,13 @@ def report(store, title, status, css):
 <h2>Журнал операций</h2><ul>''')
             for (event,) in store.db.execute("SELECT detail FROM event ORDER BY id"):
                 out.write(f"<li>{html.escape(event)}</li>")
+            out.write("</ul><h2>Причины пропуска</h2><ul>")
+            for reason, count in store.db.execute("""
+                    SELECT reason,count(*) FROM (SELECT reason FROM message WHERE reason!=''
+                    UNION ALL SELECT reason FROM comment WHERE reason!=''
+                    UNION ALL SELECT reason FROM discussion WHERE reason!='')
+                    GROUP BY reason ORDER BY count(*) DESC,reason"""):
+                out.write(f"<li>{count} · {html.escape(reason)}</li>")
             out.write("</ul><h2>Пропущенные материалы</h2><ul>")
             for anchor, mid, reason in store.db.execute("""
                     SELECT 'm'||id,id,reason FROM message WHERE reason!=''
@@ -83,7 +90,7 @@ def publish(store, title, status):
             ranges.setdefault(peer, []).append([min(ids), max(ids), len(pages)])
         index = [[r["id"], r["date"][:10], " ".join(filter(None, (r.get("author"), r.get("signature")))), r["kind"],
                   " ".join(filter(None, (r.get("text"), r.get("name"), r.get("topic_title")))),
-                  r.get("peer")] for r in rows]
+                  r.get("peer"), r.get("original_kind")] for r in rows]
         pages.append([rows[0]["id"], rows[-1]["id"], chunk(root, "messages", rows),
                       chunk(root, "data", index)])
     meta = encode(dict(title=title, pages=pages, ranges=ranges, count=store.stats()[0])).replace("<", "\\u003c")

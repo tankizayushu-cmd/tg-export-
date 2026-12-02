@@ -106,6 +106,14 @@ class Store:
                 INSERT INTO state SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM state);
                 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, detail TEXT NOT NULL);
             """)
+            # Older builds committed protected rows with only ID/date and advanced the cursor.
+            # Queue those IDs exactly once so an existing archive gains the available metadata.
+            if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                with self.db:
+                    for table in ("message", "comment"):
+                        self.db.execute(f"UPDATE {table} SET retry=1 WHERE reason=?",
+                                        ("Защита содержимого Telegram",))
+                    self.db.execute("PRAGMA user_version=1")
         except BaseException:
             self.lock.close()
             raise
@@ -131,6 +139,19 @@ class Store:
                 if "comments_channel" in row:
                     self.db.execute("INSERT OR IGNORE INTO discussion(post,channel) VALUES(?,?)",
                                     (row["id"], row["comments_channel"]))
+
+    def unavailable(self, mid, post):
+        table = "message" if post is None else "comment"
+        where, args = ("id=?", (mid,)) if post is None else ("id=? AND post=?", (mid, post))
+        raw, = self.db.execute(f"SELECT payload FROM {table} WHERE {where}", args).fetchone()
+        row = json.loads(raw)
+        row["reason"] = "Telegram не вернул сообщение при повторном чтении (пустой ответ)."
+        self.save(row)
+        self.event(f"#{mid} · {row['reason']}")
+
+    def protected_count(self):
+        return sum(self.db.execute(f"SELECT count(*) FROM {table} WHERE reason LIKE ?",
+                   ("Защита содержимого Telegram%",)).fetchone()[0] for table in ("message", "comment"))
 
     def event(self, detail):
         with self.db:
