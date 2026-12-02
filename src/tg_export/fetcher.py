@@ -224,6 +224,13 @@ async def fetch_and_process_messages(
                 count += 1
                 progress.update(task, completed=count, description=f"Fetching messages... ({count})")
 
+                if (getattr(entity, "noforwards", False) or getattr(message, "noforwards", False)
+                        or getattr(message.media, "ttl_seconds", None) or getattr(message, "ttl_period", None)):
+                    messages.append(ExportedMessage(id=message.id, date=ensure_utc(message.date),
+                        sender_name="", sender_id=None, text_html="", is_service=True,
+                        service_text="Saving restricted by Telegram"))
+                    continue
+
                 if message.action is not None:
                     exported = ExportedMessage(
                         id=message.id,

@@ -36,6 +36,6 @@ pytest tests/test_config.py -v
 - Environment variables prefixed with `TG_EXPORT_` (e.g., `TG_EXPORT_API_ID`)
 - Config file at `~/.tg-export/config.toml`, session at `~/.tg-export/session.session`
 - Uses conventional commits: `feat:`, `fix:`, `refactor:`, `test:`, `docs:`, etc.
-- Default API credentials are Telegram Desktop's public ones (hardcoded in auth.py)
+- API credentials are supplied by the user
 - `ExportConfig` dataclass is the single source of truth for export defaults
 - CLI flags > config file > hardcoded defaults (priority order)

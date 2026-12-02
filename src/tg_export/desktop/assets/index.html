@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="@CSP@"><title>Архив Telegram</title>
+<link rel="stylesheet" href="@CSS@"><script type="application/json" id="meta">@META@</script>
+<script defer src="@JS@"></script></head><body>
+<header><div class="brand">Архив Telegram</div><div class="heading"><b id="title"></b><span id="count"></span></div>
+<button id="theme" aria-label="Сменить тему">◐ Тема</button></header>
+<main class="layout"><aside>
+<h2>Поиск в переписке</h2><form id="filters">
+<label>Сообщение<input id="query" type="search" placeholder="Текст или название файла"></label>
+<label>Автор<input id="author" type="search" placeholder="Имя автора"></label>
+<label>С даты (UTC)<input type="date" id="from"></label><label>По дату (UTC)<input type="date" id="to"></label>
+<label>Вложение<select id="kind"></select></label>
+<div class="actions"><button class="primary">Найти</button><button type="reset">Сбросить</button></div></form>
+<p id="info" role="status"></p><div id="results"></div><button hidden id="more">Ещё результаты</button>
+<form id="jump"><label>Перейти к сообщению<input id="mid" type="number" min="1" required placeholder="ID сообщения"></label>
+<button>Перейти</button></form><a href="export_report.html">Отчёт об экспорте ↗</a></aside>
+<section><nav><button id="prev" aria-label="Предыдущая страница">←</button><span id="page"></span>
+<button id="next" aria-label="Следующая страница">→</button></nav>
+<div id="notice" role="status"></div><div id="messages"></div></section></main>
+<dialog id="zoom"><button autofocus id="close">Закрыть ×</button><img id="large" alt="Увеличенное фото"></dialog>
+<noscript>Для просмотра страниц и поиска включите JavaScript в браузере.</noscript></body></html>

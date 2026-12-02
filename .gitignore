@@ -7,3 +7,15 @@ build/
 .venv/
 *.session
 .progress
+
+.pytest_cache/
+*.session-*
+*.session.*
+*.session-journal
+*.sqlite*
+*.dpapi
+.env
+.env.*
+export/
+exports/
+.venv-win/

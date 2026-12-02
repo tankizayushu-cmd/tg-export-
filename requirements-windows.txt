@@ -1,0 +1,27 @@
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+Pygments==2.21.0
+Telethon==1.43.2
+altgraph==0.17.5
+click==8.3.1
+cryptg==0.6.0
+customtkinter==5.2.2
+darkdetect==0.8.0
+iniconfig==2.3.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+packaging==26.4
+pillow==12.1.1
+pluggy==1.7.0
+pyaes==1.6.1
+pyasn1==0.6.5
+pyinstaller-hooks-contrib==2026.10
+pyinstaller==6.19.0
+pytest==9.0.2
+rich==15.0.0
+rsa==4.9.1
+setuptools==84.2.1
+tzdata==2026.1
+pefile==2024.8.26; sys_platform == "win32"
+pywin32-ctypes==0.2.3; sys_platform == "win32"
+colorama==0.4.6; sys_platform == "win32"

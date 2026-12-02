@@ -1,0 +1,33 @@
+name: Windows desktop
+on:
+  push:
+    branches: [main, 'desktop/**']
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements-windows.txt
+      - name: Test, build and launch the standalone executable
+        shell: pwsh
+        run: ./build_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TelegramExporter-Windows-x64
+          path: |
+            dist/TelegramExporter.exe
+            dist/TelegramExporter.exe.sha256
+            GUIDE.ru.md
+            LICENSE
+          if-no-files-found: error
+          retention-days: 30

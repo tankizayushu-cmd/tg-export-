@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 
 from telethon.tl.types import (
@@ -161,11 +162,9 @@ def _wrap_entity(entity: object, inner_html: str, raw_text: str) -> str:
         case MessageEntityBlockquote():
             return f"<blockquote>{inner_html}</blockquote>"
         case MessageEntityTextUrl():
-            url = html.escape(entity.url, quote=True)
-            return f'<a href="{url}">{inner_html}</a>'
+            return _web_link(entity.url, inner_html)
         case MessageEntityUrl():
-            url = html.escape(raw_text, quote=True)
-            return f'<a href="{url}">{inner_html}</a>'
+            return _web_link(raw_text, inner_html)
         case MessageEntityMention():
             username = raw_text.lstrip("@")
             return f'<a href="https://t.me/{html.escape(username)}">{inner_html}</a>'
@@ -201,3 +200,18 @@ def _text_to_html(text: str) -> str:
     """Convert plain text to HTML, preserving whitespace and newlines."""
     escaped = html.escape(text)
     return escaped.replace("\n", "<br>\n")
+
+
+def _web_link(url: str, inner: str) -> str:
+    if any(ord(c) < 32 for c in url) or "\\" in url:
+        return inner
+    try:
+        parts = urlsplit(url)
+        if not parts.scheme and not url.startswith(("/", ".")):
+            url = "https://" + url
+            parts = urlsplit(url)
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return inner
+    except ValueError:
+        return inner
+    return f'<a href="{html.escape(url, quote=True)}">{inner}</a>'

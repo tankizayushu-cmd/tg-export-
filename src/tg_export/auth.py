@@ -21,17 +21,12 @@ def get_session_path(session_dir: str | None = None) -> Path:
     return d / "session"
 
 
-# Telegram Desktop's public API credentials (from tdesktop open-source repo).
-# Safe to use — these are hardcoded in the tdesktop source and widely used by
-# third-party tools. You can optionally provide your own via --api-id/--api-hash.
-_DEFAULT_API_ID = 611335
-_DEFAULT_API_HASH = "d524b414d21f4d37f08684c1df41ac9c"
-
-
 def get_api_credentials(api_id: int | None, api_hash: str | None) -> tuple[int, str]:
-    """Resolve API credentials from args, env vars, or tdesktop defaults."""
-    resolved_id = api_id or os.environ.get("TG_EXPORT_API_ID") or _DEFAULT_API_ID
-    resolved_hash = api_hash or os.environ.get("TG_EXPORT_API_HASH") or _DEFAULT_API_HASH
+    """Use credentials issued for the user's application."""
+    resolved_id = api_id or os.environ.get("TG_EXPORT_API_ID")
+    resolved_hash = api_hash or os.environ.get("TG_EXPORT_API_HASH")
+    if not resolved_id or not resolved_hash:
+        raise ValueError("Provide API ID and API Hash from my.telegram.org.")
     return int(resolved_id), str(resolved_hash)
 
 

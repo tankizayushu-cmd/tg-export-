@@ -1,5 +1,9 @@
 # tg-export
 
+**Windows 10/11 x64** · [Руководство и сборка TelegramExporter.exe](GUIDE.ru.md) · [Проверки](TESTING.ru.md)
+
+## Original command-line interface
+
 CLI tool that exports Telegram channel/group messages to a static HTML website, visually identical to Telegram Desktop's built-in export. Supports private channels.
 
 ## Features
@@ -122,8 +126,8 @@ Authenticate with Telegram.
 ```
 Options:
   --phone TEXT        Phone number with country code
-  --api-id INTEGER    Custom Telegram API ID (optional, has built-in default)
-  --api-hash TEXT     Custom Telegram API hash (optional, has built-in default)
+  --api-id INTEGER    Custom Telegram API ID (may also be supplied via environment)
+  --api-hash TEXT     Custom Telegram API hash (may also be supplied via environment)
   --session-dir TEXT  Directory for session file (default: ~/.tg-export/)
 ```
 
@@ -274,14 +278,14 @@ tg-export checkpoint path    # Print the checkpoint file path
 Instead of passing flags every time, you can set these:
 
 ```bash
-export TG_EXPORT_API_ID=12345678         # Custom API ID (optional)
-export TG_EXPORT_API_HASH="abcdef..."    # Custom API hash (optional)
+export TG_EXPORT_API_ID=12345678         # Your API ID
+export TG_EXPORT_API_HASH="abcdef..."    # Your API hash
 export TG_EXPORT_PHONE="+1234567890"     # Phone number
 ```
 
 ## API Credentials
 
-The tool uses Telegram Desktop's public API credentials by default — no setup needed. These are from tdesktop's open-source repository and are safe to use (they identify the app, not your account).
+Use the API credentials issued for your application by Telegram.
 
 If you prefer to use your own:
 
